@@ -2,26 +2,7 @@
 
 Try a read-only, tool-calling security triage agent and use LangSmith Engine to investigate silent failures. The agent looks up fictional evidence and recommends closing an alert or sending it to a human analyst. It never closes an alert, changes access, or connects to security systems.
 
-**Seed mode** generates 240 reproducible example traces, including intentionally incorrect closures that still have a successful trace status. It does not call an LLM. **Live mode** uses open-source [Deep Agents](https://docs.langchain.com/oss/python/deepagents/overview) with LangChain's OpenAI integration. The only available tool looks up fixture evidence, and the agent checks that its structured recommendation cites the returned record. The planted failures exist only in seed mode.
-
-## Seed traces in LangSmith
-
-Use Python 3.10 or newer. From the repository root, preview the batch without credentials or network calls:
-
-```bash
-python3 -m security_triage seed
-```
-
-Set `LANGSMITH_API_KEY` in your shell to a key for a dedicated demo workspace. If the key can access multiple workspaces, set `LANGSMITH_WORKSPACE_ID` as well. Do not put keys in source files or commit them. For LangSmith Cloud, select `us`, `eu`, or `apac` to match your workspace.
-
-Start with six traces in a smoke-test project, then seed the full batch in a separate project:
-
-```bash
-python3 -m security_triage seed --upload --region us --count 6 --project security-triage-smoke
-python3 -m security_triage seed --upload --region us --project security-triage-demo
-```
-
-Open `security-triage-demo` in LangSmith. Look for 240 root runs named `triage_alert`, each with a `lookup_evidence` child. A successful upload confirms API acceptance; allow time for traces to appear. Rerunning the command adds another batch. Seed mode uploads via OTLP/HTTP, without a model key, a collector, or Agent Server.
+**The seeder** generates 240 reproducible example traces, including intentionally incorrect closures that still have a successful trace status. It does not call an LLM. **The live agent** uses open-source [Deep Agents](https://docs.langchain.com/oss/python/deepagents/overview) with LangChain's OpenAI integration. The only available tool looks up fixture evidence, and the agent checks that its structured recommendation cites the returned record. The seeder never imports or runs the agent. You can run the agent without generating or uploading any seed traces.
 
 ## Run the live agent
 
@@ -29,7 +10,7 @@ Use Python 3.11 or newer and [uv](https://docs.astral.sh/uv/). Set `OPENAI_API_K
 
 ```bash
 uv sync --locked
-uv run --locked python -m security_triage run --model "$OPENAI_MODEL" --case 1
+uv run --locked python -m security_triage.run --model "$OPENAI_MODEL" --case 1
 ```
 
 Deep Agents calls the read-only fixture tool and returns a structured recommendation with an evidence record ID. The model may take more than two calls, up to five per run. The command sends only fictional inputs to OpenAI. If the model recommends closing an alert without matching approval, the command prints `review` instead. This is a demonstration, not a production triage policy.
@@ -38,8 +19,27 @@ To record the live model and tool calls in LangSmith, set `LANGSMITH_API_KEY` an
 
 ```bash
 LANGSMITH_TRACING=true LANGSMITH_PROJECT=security-triage-live \
-  uv run --locked python -m security_triage run --model "$OPENAI_MODEL" --case 1
+  uv run --locked python -m security_triage.run --model "$OPENAI_MODEL" --case 1
 ```
+
+## Seed traces in LangSmith
+
+Use Python 3.10 or newer. From the repository root, preview the batch without credentials or network calls:
+
+```bash
+python3 -m security_triage.seed
+```
+
+Set `LANGSMITH_API_KEY` in your shell to a key for a dedicated demo workspace. If the key can access multiple workspaces, set `LANGSMITH_WORKSPACE_ID` as well. Do not put keys in source files or commit them. For LangSmith Cloud, select `us`, `eu`, or `apac` to match your workspace.
+
+Start with six traces in a smoke-test project, then seed the full batch in a separate project:
+
+```bash
+python3 -m security_triage.seed --upload --region us --count 6 --project security-triage-smoke
+python3 -m security_triage.seed --upload --region us --project security-triage-demo
+```
+
+Open `security-triage-demo` in LangSmith. Look for 240 root runs named `triage_alert`, each with a `lookup_evidence` child. A successful upload confirms API acceptance; allow time for traces to appear. Rerunning the command adds another batch. The seeder uploads via OTLP/HTTP, without a model key, a collector, or Agent Server.
 
 ## Turn a failure into a regression test
 
@@ -50,14 +50,15 @@ LANGSMITH_TRACING=true LANGSMITH_PROJECT=security-triage-live \
 To generate local labeled examples without uploading anything:
 
 ```bash
-python3 -m security_triage seed --examples > local-examples.jsonl
+python3 -m security_triage.seed --examples > local-examples.jsonl
 ```
 
 ## Project layout
 
-- `security_triage/agent.py`: Live tool-calling agent and recommendation checks
+- `security_triage/agent.py`: Importable Deep Agents graph builder and recommendation checks
+- `security_triage/run.py`: Standalone CLI for running the live agent
 - `security_triage/fixtures.py`: Fictional alert and evidence fixtures
-- `security_triage/seed.py`: Reproducible examples and planted failures
+- `security_triage/seed.py`: Standalone CLI for generating and uploading synthetic traces
 - `security_triage/tracing.py`: OTLP trace encoding and upload
 - `tests/`: Local tests of agent behavior, seed data, and trace upload
 

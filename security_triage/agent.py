@@ -46,6 +46,22 @@ def ground_recommendation(result, evidence):
     return result
 
 
+def build_agent(model, evidence_tool):
+    """Build the Deep Agents graph with one read-only evidence tool."""
+    return create_deep_agent(
+        model=model,
+        tools=[evidence_tool],
+        system_prompt=INSTRUCTIONS,
+        backend=StateBackend(),
+        middleware=[
+            EvidenceOnly(),
+            ModelCallLimitMiddleware(run_limit=5, exit_behavior="error"),
+        ],
+        response_format=ToolStrategy(Recommendation),
+        name="triage_alert",
+    )
+
+
 def triage(alert, lookup, model):
     evidence = {}
 
@@ -56,18 +72,7 @@ def triage(alert, lookup, model):
             evidence.update(lookup())
         return evidence
 
-    agent = create_deep_agent(
-        model=model,
-        tools=[lookup_evidence],
-        system_prompt=INSTRUCTIONS,
-        backend=StateBackend(),
-        middleware=[
-            EvidenceOnly(),
-            ModelCallLimitMiddleware(run_limit=5, exit_behavior="error"),
-        ],
-        response_format=ToolStrategy(Recommendation),
-        name="triage_alert",
-    )
+    agent = build_agent(model, lookup_evidence)
     state = agent.invoke({"messages": [{"role": "user", "content": json.dumps(alert)}]})
     if not evidence:
         raise ValueError(
