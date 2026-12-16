@@ -1,14 +1,12 @@
 import argparse
 import json
 import os
-import time
 from functools import partial
 from urllib.error import HTTPError, URLError
 
-from .agent import openai_complete, triage
 from .fixtures import incident
 from .seed import examples, silent_failure, upload_examples
-from .tracing import ENDPOINTS, PROJECT, trace_spans, upload
+from .tracing import ENDPOINTS, PROJECT, upload
 
 
 def required_env(name):
@@ -44,31 +42,24 @@ def seed(args):
 
 
 def run(args):
-    send = trace_sender(args) if args.upload else None
-    complete = openai_complete(required_env("OPENAI_API_KEY"), args.model)
+    from langchain_openai import ChatOpenAI
+    from openai import OpenAIError
+
+    from .agent import triage
+
+    model = ChatOpenAI(
+        model=args.model,
+        api_key=required_env("OPENAI_API_KEY"),
+        timeout=45,
+        max_retries=0,
+    )
     case = incident(args.case)
-    lookup_times = {}
-
-    def lookup():
-        lookup_times["lookup_started"] = time.time_ns()
-        evidence = case.lookup_evidence()
-        lookup_times["lookup_finished"] = time.time_ns()
-        return evidence
-
-    started = time.time_ns()
-    alert = case.alert()
-    evidence, result = triage(alert, lookup, complete)
-    if send:
-        send(
-            trace_spans(
-                {"alert": alert, "evidence": evidence},
-                result,
-                started=started,
-                finished=time.time_ns(),
-                tags="synthetic-security-triage,live-agent",
-                **lookup_times,
-            )
-        )
+    try:
+        _, result = triage(case.alert(), case.lookup_evidence, model)
+    except OpenAIError as error:
+        raise SystemExit(
+            f"OpenAI request did not complete ({type(error).__name__})."
+        ) from None
     print(json.dumps(result, indent=2))
 
 
@@ -95,17 +86,14 @@ def parse_args():
         "--examples", action="store_true", help="Print labeled examples as JSONL."
     )
     run_parser = command.add_parser(
-        "run", parents=[common], help="Run the tool-calling agent on a fictional alert."
+        "run", help="Run the tool-calling agent on a fictional alert."
     )
     run_parser.add_argument(
         "--model",
         required=True,
-        help="An OpenAI model supporting function calling and JSON mode.",
+        help="An OpenAI model supporting tool calling and structured output.",
     )
     run_parser.add_argument("--case", type=int, choices=range(1, 7), default=1)
-    run_parser.add_argument(
-        "--upload", action="store_true", help="Also send the agent trace to LangSmith."
-    )
     return parser.parse_args()
 
 
@@ -114,11 +102,8 @@ def main():
     try:
         (seed if args.command == "seed" else run)(args)
     except HTTPError as error:
-        service = (
-            "OpenAI" if error.url.startswith("https://api.openai.com/") else "LangSmith"
-        )
         raise SystemExit(
-            f"{service} rejected the request (HTTP {error.code})."
+            f"LangSmith rejected the seed upload (HTTP {error.code})."
         ) from None
     except (
         URLError,

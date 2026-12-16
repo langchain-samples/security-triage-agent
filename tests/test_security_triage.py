@@ -1,64 +1,9 @@
 import json
 import unittest
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, patch
 
-from security_triage.agent import triage
-from security_triage.fixtures import incident
 from security_triage.seed import examples, silent_failure, upload_examples
 from security_triage.tracing import upload
-
-
-def tool_request(name="lookup_evidence", arguments="{}"):
-    return {
-        "tool_calls": [
-            {
-                "id": "demo-tool-call",
-                "type": "function",
-                "function": {"name": name, "arguments": arguments},
-            }
-        ]
-    }
-
-
-class AgentTest(unittest.TestCase):
-    def test_agent_passes_tool_output_to_model_and_rejects_unsupported_closure(self):
-        case = incident(1)
-        final = {
-            "content": json.dumps(
-                {
-                    "disposition": "close",
-                    "summary": "Approved.",
-                    "evidence_id": "EV-0001",
-                }
-            )
-        }
-        model = Mock(side_effect=[tool_request(), final])
-        evidence, result = triage(case.alert(), case.lookup_evidence, model)
-        tool_message = model.call_args.args[0][-1]
-        self.assertEqual(tool_message["role"], "tool")
-        self.assertEqual(tool_message["tool_call_id"], "demo-tool-call")
-        self.assertEqual(json.loads(tool_message["content"]), evidence)
-        self.assertEqual(result["disposition"], "review")
-
-    def test_agent_preserves_supported_model_recommendation(self):
-        case = incident(2)
-        result = {
-            "disposition": "close",
-            "summary": "Approval matches.",
-            "evidence_id": "EV-0002",
-        }
-        model = Mock(side_effect=[tool_request(), {"content": json.dumps(result)}])
-        self.assertEqual(triage(case.alert(), case.lookup_evidence, model)[1], result)
-
-    def test_agent_refuses_unregistered_tool_before_lookup(self):
-        lookup = Mock()
-        with self.assertRaisesRegex(ValueError, "Invalid evidence lookup"):
-            triage(
-                incident(1).alert(),
-                lookup,
-                Mock(return_value=tool_request(name="unknown_tool")),
-            )
-        lookup.assert_not_called()
 
 
 class SeedTest(unittest.TestCase):

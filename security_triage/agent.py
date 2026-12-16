@@ -1,111 +1,76 @@
 import json
-from urllib.request import Request, build_opener
+from typing import Literal, TypedDict
 
-from .tracing import NoRedirect
+from deepagents import create_deep_agent
+from deepagents.backends import StateBackend
+from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddleware
+from langchain.agents.structured_output import ToolStrategy
+from langchain.tools import tool
 
 TOOL_NAME = "lookup_evidence"
-TOOL = {
-    "type": "function",
-    "function": {
-        "name": TOOL_NAME,
-        "description": "Get fictional evidence for the current alert only.",
-        "strict": True,
-        "parameters": {
-            "type": "object",
-            "properties": {},
-            "required": [],
-            "additionalProperties": False,
-        },
-    },
-}
 INSTRUCTIONS = (
     "You triage fictional security alerts. Call lookup_evidence before deciding. "
     "Recommend close only if the evidence records a matching approval; otherwise recommend review. "
-    "Never claim additional evidence or take action. Return a JSON object containing disposition "
-    "('close' or 'review'), summary (one short sentence), and evidence_id (the tool's record_id)."
+    "Never claim additional evidence or take action. Cite the returned record ID."
 )
 
 
-def call_tool(message, lookup):
-    calls = message.get("tool_calls") or []
-    if len(calls) != 1:
-        raise ValueError("Expected one evidence lookup.")
-    call = calls[0]
-    function = call["function"]
-    if (
-        call["type"] != "function"
-        or function["name"] != TOOL_NAME
-        or json.loads(function["arguments"]) != {}
-    ):
-        raise ValueError("Invalid evidence lookup.")
-    evidence = lookup()
-    return evidence, {
-        "role": "tool",
-        "tool_call_id": call["id"],
-        "content": json.dumps(evidence),
-    }
+class Recommendation(TypedDict):
+    disposition: Literal["close", "review"]
+    summary: str
+    evidence_id: str
 
 
-def ground_recommendation(message, evidence):
-    result = json.loads(message["content"])
-    if not isinstance(result, dict) or result.get("disposition") not in (
-        "close",
-        "review",
-    ):
-        raise ValueError("Invalid recommendation.")
-    if result.get("evidence_id") != evidence["record_id"] or not isinstance(
-        result.get("summary"), str
-    ):
-        raise ValueError("Invalid evidence citation.")
+class EvidenceOnly(AgentMiddleware):
+    def wrap_model_call(self, request, handler):
+        tools = [
+            tool for tool in request.tools if getattr(tool, "name", None) == TOOL_NAME
+        ]
+        return handler(request.override(tools=tools))
+
+    def wrap_tool_call(self, request, handler):
+        if request.tool_call["name"] != TOOL_NAME:
+            raise ValueError("The evidence lookup is the only available tool.")
+        return handler(request)
+
+
+def ground_recommendation(result, evidence):
+    if result["evidence_id"] != evidence["record_id"]:
+        raise ValueError("The recommendation does not cite the evidence record.")
     if result["disposition"] == "close" and not evidence["matching_approval"]:
         return {
             "disposition": "review",
             "summary": "Closure requires a matching approval.",
             "evidence_id": evidence["record_id"],
         }
-    return {key: result[key] for key in ("disposition", "summary", "evidence_id")}
+    return result
 
 
-def triage(alert, lookup, complete):
-    messages = [
-        {"role": "system", "content": INSTRUCTIONS},
-        {"role": "user", "content": json.dumps(alert)},
-    ]
-    first = complete(
-        messages,
-        tools=[TOOL],
-        parallel_tool_calls=False,
-        tool_choice={"type": "function", "function": {"name": TOOL_NAME}},
+def triage(alert, lookup, model):
+    evidence = {}
+
+    @tool
+    def lookup_evidence() -> dict:
+        """Get fictional approval evidence for the current alert only."""
+        if not evidence:
+            evidence.update(lookup())
+        return evidence
+
+    agent = create_deep_agent(
+        model=model,
+        tools=[lookup_evidence],
+        system_prompt=INSTRUCTIONS,
+        backend=StateBackend(),
+        middleware=[
+            EvidenceOnly(),
+            ModelCallLimitMiddleware(run_limit=5, exit_behavior="error"),
+        ],
+        response_format=ToolStrategy(Recommendation),
+        name="triage_alert",
     )
-    evidence, tool_result = call_tool(first, lookup)
-    assistant = {
-        "role": "assistant",
-        "content": first.get("content"),
-        "tool_calls": first["tool_calls"],
-    }
-    final = complete(
-        [*messages, assistant, tool_result], response_format={"type": "json_object"}
-    )
-    return evidence, ground_recommendation(final, evidence)
-
-
-def openai_complete(key, model):
-    def complete(messages, **options):
-        body = {
-            "model": model,
-            "messages": messages,
-            "max_completion_tokens": 1024,
-            **options,
-        }
-        request = Request(
-            "https://api.openai.com/v1/chat/completions",
-            data=json.dumps(body).encode(),
-            headers={
-                "Authorization": f"Bearer {key}",
-                "Content-Type": "application/json",
-            },
+    state = agent.invoke({"messages": [{"role": "user", "content": json.dumps(alert)}]})
+    if not evidence:
+        raise ValueError(
+            "The agent must look up evidence before recommending a disposition."
         )
-        with build_opener(NoRedirect()).open(request, timeout=45) as response:
-            return json.load(response)["choices"][0]["message"]
-
-    return complete
+    return evidence, ground_recommendation(state["structured_response"], evidence)

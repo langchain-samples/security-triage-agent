@@ -2,7 +2,7 @@
 
 Try a read-only, tool-calling security triage agent and use LangSmith Engine to investigate silent failures. The agent looks up fictional evidence and recommends closing an alert or sending it to a human analyst. It never closes an alert, changes access, or connects to security systems.
 
-**Seed mode** generates 240 reproducible example traces, including intentionally incorrect closures that still have a successful trace status. It does not call an LLM. **Live mode** calls an OpenAI model and lets it use a fixture-only evidence lookup, then checks that its recommendation cites the returned record. The planted failures exist only in seed mode.
+**Seed mode** generates 240 reproducible example traces, including intentionally incorrect closures that still have a successful trace status. It does not call an LLM. **Live mode** uses open-source [Deep Agents](https://docs.langchain.com/oss/python/deepagents/overview) with LangChain's OpenAI integration. The only available tool looks up fixture evidence, and the agent checks that its structured recommendation cites the returned record. The planted failures exist only in seed mode.
 
 ## Seed traces in LangSmith
 
@@ -25,13 +25,21 @@ Open `security-triage-demo` in LangSmith. Look for 240 root runs named `triage_a
 
 ## Run the live agent
 
-Set `OPENAI_API_KEY` and set `OPENAI_MODEL` to a model available to your account that supports tool calling and JSON mode. Use `--case 1` for an alert with no matching approval and `--case 2` for an alert with a matching approval.
+Use Python 3.11 or newer and [uv](https://docs.astral.sh/uv/). Set `OPENAI_API_KEY` and set `OPENAI_MODEL` to an OpenAI model available to your account that supports tool calling. Use `--case 1` for an alert without matching approval and `--case 2` for one with matching approval.
 
 ```bash
-python3 -m security_triage run --model "$OPENAI_MODEL" --case 1
+uv sync --locked
+uv run --locked python -m security_triage run --model "$OPENAI_MODEL" --case 1
 ```
 
-The command uses two model calls and sends only fictional inputs to OpenAI. It prints a recommendation and evidence record ID. Add `--upload --region us --project security-triage-live` to record the agent run in a separate LangSmith project. If a model recommends closure without a matching approval, the live agent returns `review` instead. This is a demonstration, not a production triage policy.
+Deep Agents calls the read-only fixture tool and returns a structured recommendation with an evidence record ID. The model may take more than two calls, up to five per run. The command sends only fictional inputs to OpenAI. If the model recommends closing an alert without matching approval, the command prints `review` instead. This is a demonstration, not a production triage policy.
+
+To record the live model and tool calls in LangSmith, set `LANGSMITH_API_KEY` and, if needed, `LANGSMITH_WORKSPACE_ID` as in the seed walkthrough. Set `LANGSMITH_ENDPOINT` to your [workspace's region endpoint](https://docs.langchain.com/langsmith/regions-faq) if it is outside US Cloud. Enable native tracing and keep the live runs separate from the seed batch:
+
+```bash
+LANGSMITH_TRACING=true LANGSMITH_PROJECT=security-triage-live \
+  uv run --locked python -m security_triage run --model "$OPENAI_MODEL" --case 1
+```
 
 ## Turn a failure into a regression test
 
@@ -54,5 +62,5 @@ python3 -m security_triage seed --examples > local-examples.jsonl
 - `tests/`: Local tests of agent behavior, seed data, and trace upload
 
 ```bash
-python3 -m unittest discover -s tests -v
+LANGSMITH_TRACING=false uv run --locked python -m unittest discover -s tests -v
 ```
